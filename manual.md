@@ -1,6 +1,6 @@
 # WCS 网关实施手册 V1
 
-> 适用程序：dWCS-PLC-API（WCS-WMS-INTERFACE 固定 Java 网关），现行版本 V4.1.1。
+> 适用程序：dWCS-PLC-API（WCS-WMS-INTERFACE 固定 Java 网关），现行版本 V4.1.5。
 > 本手册面向新项目实施与现场部署，内容依据网关源码与多项目（巴西/印尼 Shopee、TikTok 美国、智利 Chilexpress、桐庐海康）实施经验定版。
 > 原则：所有项目共用同一网关程序，差异只在数据库侧（通道配置＋存储过程）与 config 配置，程序本体不按项目改代码。
 > 使用方式：现场实施人员先按下面「快速开始」用默认配置在本地把程序跑起来，再按正文逐项落项目配置。
@@ -16,7 +16,7 @@
 3. 解压发布包，把整个 `dWCS-PLC-API` 文件夹放到无空格、无中文的路径。
 4. 改 `config/c3p0-config.xml` 里 default-config 的 jdbcUrl、user、password，指向第 2 步的测试库。其余连接参数不动。
 5. 改 `config/properties.properties`：`DVC_TP` 填库里已有的实例名（或留空、用改名后的 jar/exe 文件名当实例名）；其余键保持默认。
-6. **刷版本戳**：把该实例在 `wcs_dvc` 里 isOK=1 的行，`WCS_VERSION` 全部改成与程序相同的版本号（如 V4.1.1）。这一步漏了，程序能启动但一个通道都装不上（原理见 5.4）。
+6. **刷版本戳**：把该实例在 `wcs_dvc` 里 isOK=1 的行，`WCS_VERSION` 全部改成与程序相同的版本号（如 V4.1.5）。这一步漏了，程序能启动但一个通道都装不上（原理见 5.4）。
 7. 启动：Windows 双击 `dWCS-PLC-API.exe`；或命令行 `java -server -Xmx1000m -jar dWCS-PLC-API.jar`。
 8. 看 `log/` 当日日志：无连接异常、每个启用通道都有装配成功行、通道数与 wcs_dvc 启用行数一致，即跑通。
 9. 本地联调：用包外配套的 PlcSimulator 在本机模拟 PLC（默认监听 2001），发一帧地址请求，验证网关能回目的地回复（流程见第 10 章）。
@@ -44,7 +44,7 @@
 
 ## 3. 发布包结构
 
-发布包为一个 `dWCS-PLC-API` 文件夹（压缩包按版本号命名，如 V4.1.1.zip），结构固定，只换 jar/exe、其余文件原样带过：
+发布包为一个 `dWCS-PLC-API` 文件夹（压缩包按版本号命名，如 V4.1.5.zip），结构固定，只换 jar/exe、其余文件原样带过：
 
 ```
 dWCS-PLC-API/
@@ -128,9 +128,9 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 | `COM_TYPE` | 通讯方式（共 21 种，见附录 A），决定装配哪个通道类 |
 | `DVC_IP` / `PORT` | 对端地址。注意此列多义：TCP 类是裸 IP（与 PORT 合成地址）；HTTP 类是完整 URL（与 PORT 无关）；入站类只是日志串。按类型填，别套用 |
 | `REV_PROC` / `SEND_PROC` | 绑定的接收/发送存储过程名，必须是库里已存在的过程 |
-| `REV_BEGIN` / `REV_END` | 多义列：TCP 类是帧头/帧尾；HTTP 类是解密钩子/预处理标记；AMQ 类借存队列名。按类型填 |
-| `SEND_TIME` / `HEART_TIME` | 轮询间隔 / 心跳与超时（单位随类型不同：TCP 家族心跳按秒、HTTP 客户端按毫秒，填前查附录 A 对应类型） |
-| `THREAD_NUM` | 线程数，0 时程序回落取 CPU 核数，一般按模板填（TCP 家族常用 6） |
+| `REV_BEGIN` / `REV_END` | 多义列：TCP 类是帧头/帧尾；HTTP 类是解密钩子/预处理标记；AMQ 类借存队列名；**HTTPS/CLIENT2 借作发送模式开关：填 2＝异步并行发送（V4.1.5 起），填 1、空或任意其他值＝同步发送（默认）**。按类型填 |
+| `SEND_TIME` / `HEART_TIME` | 轮询间隔 / 心跳与超时（单位随类型不同：TCP 家族心跳按秒、HTTP 客户端按毫秒，填前查附录 A 对应类型）；HTTPS/CLIENT2 异步模式下此值是往线程池投递发送任务的节拍（毫秒），实际吞吐由并发数决定 |
+| `THREAD_NUM` | 线程数，0 时程序回落取 CPU 核数，一般按模板填（TCP 家族常用 6）；HTTPS/CLIENT2 异步模式下此值是发送线程池大小（程序兜底 1–32），同步模式不读此列 |
 | `DVC_ST` | 子类型/方向位，多数类型有各自语义（如 TCP/CLIENT：1＝默认分帧、4＝直通无帧校验），按类型定版填，不要随手改 |
 | `WCS_VERSION` | **版本戳，必须与程序版本全等**，见 5.4 版本门 |
 | `isOK` | 启用开关，1 才装配 |
@@ -234,7 +234,7 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 |---|---|
 | TCP/CLIENT | 主动连设备（PLC/扫码器），帧头帧尾分帧，最常用 |
 | TCP/SERVER | 网关做服务端等设备连入 |
-| HTTP/CLIENT、HTTPS/CLIENT、HTTPS/CLIENT2 | 主动调 WMS/平台 HTTP 接口，轮询 feedback 取报文发送，参数形随 DVC_ST 变化 |
+| HTTP/CLIENT、HTTPS/CLIENT、HTTPS/CLIENT2 | 主动调 WMS/平台 HTTP 接口，轮询 feedback 取报文发送，参数形随 DVC_ST 变化；CLIENT2 自 V4.1.5 起支持异步并行发送（REV_BEGIN 填 2 开启） |
 | HTTP/GET | 名为 GET 的路径式接口通道（方法名 httpPost、实际拼路径发请求） |
 | HTTP/PUT | 文件/报文 PUT 上传类通道，URL 由 SEND 过程出参给全路径 |
 | HTTP/SERVER、HTTP/SERVER2 | 被动接口监听（SERVER2 为现行版：路由表＋过程直调，见 5.5） |

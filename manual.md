@@ -125,10 +125,10 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 |---|---|
 | `dvc_no` | 通道名（如 plc1、hc46），跨通道总线点名、日志标识都用它，项目内唯一 |
 | `DVC_TP` | 所属实例名，与 properties 的 DVC_TP 对应 |
-| `COM_TYPE` | 通讯方式（共 21 种，见附录 A），决定装配哪个通道类 |
+| `COM_TYPE` | 通讯方式（共 22 种，见附录 A），决定装配哪个通道类 |
 | `DVC_IP` / `PORT` | 对端地址。注意此列多义：TCP 类是裸 IP（与 PORT 合成地址）；HTTP 类是完整 URL（与 PORT 无关）；入站类只是日志串。按类型填，别套用 |
 | `REV_PROC` / `SEND_PROC` | 绑定的接收/发送存储过程名，必须是库里已存在的过程 |
-| `REV_BEGIN` / `REV_END` | 多义列：TCP 类是帧头/帧尾；HTTP 类是解密钩子/预处理标记；AMQ 类借存队列名；**HTTPS/CLIENT2 借作发送模式开关：填 2＝异步并行发送（V4.1.5 起），填 1、空或任意其他值＝同步发送（默认）**。按类型填 |
+| `REV_BEGIN` / `REV_END` | 多义列：TCP 类是帧头/帧尾；HTTP 类是解密钩子/预处理标记；AMQ 类借存队列名；**HTTPS/CLIENT2 借 REV_BEGIN 作发送模式开关：填 2＝异步并行发送（V4.1.5 起），填 1、空或任意其他值＝同步发送（默认）**；**HTTP/SERVER3 借 REV_END 作鉴权配置：空＝不鉴权、填存储过程名＝过程鉴权、填插件注册名＝插件鉴权（V4.1.6 起，见第 11 节）**。按类型填 |
 | `SEND_TIME` / `HEART_TIME` | 轮询间隔 / 心跳与超时（单位随类型不同：TCP 家族心跳按秒、HTTP 客户端按毫秒，填前查附录 A 对应类型）；HTTPS/CLIENT2 异步模式下此值是往线程池投递发送任务的节拍（毫秒），实际吞吐由并发数决定 |
 | `THREAD_NUM` | 线程数，0 时程序回落取 CPU 核数，一般按模板填（TCP 家族常用 6）；HTTPS/CLIENT2 异步模式下此值是发送线程池大小（程序兜底 1–32），同步模式不读此列 |
 | `DVC_ST` | 子类型/方向位，多数类型有各自语义（如 TCP/CLIENT：1＝默认分帧、4＝直通无帧校验），按类型定版填，不要随手改 |
@@ -228,7 +228,151 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 - 条码读不到（NoRead）也是这条链的一类输入，兜底去向同样在过程里定版。
 - 个别项目目的地不实时问上位、而是本地预置流向（wcs_pos_config 基线＋波次下发），链条第 2 步换成本地查表，其余不变——属于哪种以项目接口清单为准。
 
-## 附录 A 通讯方式速查（21 种 COM_TYPE）
+## 11. 入站鉴权与鉴权插件开发（HTTP/SERVER3，V4.1.6 起）
+
+被动接口要验调用方身份（如 WMS 调 WCS 须带 token）时用 HTTP/SERVER3：它与 SERVER2 共用同一套路由与业务过程机制，只多一步——业务过程执行前先做鉴权，鉴权不过直接拦截、业务过程根本不会被调到。老接口留在 SERVER2 不动；要鉴权的接口在 wcs_dvc 里另配一行 SERVER3（端口可自选未占用值），调用方地址随端口变化，迁移时同步通知对方。
+
+### 11.1 启用方法
+
+鉴权配在接口路由行的 `REV_END` 列，三种填法：
+
+| REV_END 填法 | 行为 |
+|---|---|
+| 空 / NULL | 不鉴权，与 SERVER2 行为一致 |
+| 存储过程名 | 过程鉴权：判定逻辑在过程里，可改过程不发版 |
+| 插件注册名 | 插件鉴权：判定逻辑在插件 jar 里，适合验签等算法型校验 |
+
+判定顺序：先按插件注册名查插件表，命中走插件；未命中按过程名调过程。过程不存在、插件或过程抛异常，一律拦截（fail-closed），回 HTTP 401 与兜底正文 `{"error":"Unauthorized"}`，并记一条 AUTH 日志（含状态码与实际回复正文）。判定只在业务过程之前发生一次，业务过程的 4 参签名、回执口径都不变。
+
+**过程方式的契约**：鉴权过程与业务过程同形 4 参（参数 1 入、2/3/4 出）。入参是网关拼的包装 JSON：`{"headers":{全部请求头},"body":"正文原文"}`（GET 时 body 为 query 参数转成的平铺 JSON）。OUT 第 2 参＝判定正文：空＝放行，非空＝拦截、该值即响应正文。OUT 第 3 参＝HTTP 状态码（可选）：100–599 的合法数字才用，否则兜底 401；放行判定只看第 2 参。典型用法是 token 校验：另配一条申请口路由（URL 如 `/token/apply`，REV_PROC 配申请过程、REV_END 留空），业务路由 REV_END 配校验过程，token 的发放、存储与有效期全在过程与参数表里定版。
+
+### 11.2 鉴权插件开发教程
+
+插件与加密插件同一套机制：实现接口、打成 jar、放 `config/plugins/`，网关启动时扫描加载。鉴权接口是 `com.damon.crypto.ServerAuth`（在 crypto-api.jar 里，与加密接口 MessageEncoder 同包）：
+
+```java
+package com.damon.crypto;
+
+public interface ServerAuth {
+    // 注册名：路由行 REV_END 填这个名字启用（大小写不敏感）
+    String getAuthName();
+
+    // 鉴权判定：返回 null 或空串 = 放行；返回非空 = 拦截，返回值即响应正文（状态码固定 401）
+    // url = 请求路径（如 /api/sorter/block/status），method = GET/POST
+    // headersJson = 全部请求头拼成的 JSON 对象（每头取第一个值）
+    // body = 正文原文（GET 时为 query 参数转成的平铺 JSON）
+    String check(String url, String method, String headersJson, String body) throws Exception;
+}
+```
+
+**完整示例**：固定 Bearer token 校验，注册名 `FIXEDTOKEN`。
+
+```java
+package com.damon.auth;
+
+import com.damon.crypto.ServerAuth;
+
+public class FixedTokenAuth implements ServerAuth {
+
+    // 示例值：换成项目约定的 token，或改为从配置文件读取
+    private static final String EXPECTED_TOKEN = "change-me";
+
+    @Override
+    public String getAuthName() {
+        return "FIXEDTOKEN";
+    }
+
+    @Override
+    public String check(String url, String method, String headersJson, String body) {
+        String auth = headerValue(headersJson, "Authorization");
+        if (auth == null || auth.isEmpty()) {
+            return "{\"error\":\"Unauthorized: missing Authorization header\"}";
+        }
+        String token = auth.trim();
+        if (token.length() > 7 && token.substring(0, 7).equalsIgnoreCase("Bearer ")) {
+            token = token.substring(7).trim();
+        }
+        if (!EXPECTED_TOKEN.equals(token)) {
+            return "{\"error\":\"Unauthorized: invalid token\"}";
+        }
+        return ""; // 返回空 = 放行
+    }
+
+    // 从请求头 JSON 里按名取头（大小写不敏感），取不到返回 null
+    private static String headerValue(String headersJson, String name) {
+        if (headersJson == null) {
+            return null;
+        }
+        String key = "\"" + name + "\"";
+        int i = indexOfIgnoreCase(headersJson, key);
+        if (i < 0) {
+            return null;
+        }
+        int colon = headersJson.indexOf(':', i + key.length());
+        if (colon < 0) {
+            return null;
+        }
+        int start = headersJson.indexOf('"', colon);
+        if (start < 0) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int p = start + 1; p < headersJson.length(); p++) {
+            char c = headersJson.charAt(p);
+            if (c == '\\' && p + 1 < headersJson.length()) {
+                sb.append(headersJson.charAt(++p));
+            } else if (c == '"') {
+                return sb.toString();
+            } else {
+                sb.append(c);
+            }
+        }
+        return null;
+    }
+
+    private static int indexOfIgnoreCase(String text, String target) {
+        for (int i = 0; i + target.length() <= text.length(); i++) {
+            if (text.regionMatches(true, i, target, 0, target.length())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+}
+```
+
+**登记文件**（缺了它网关扫不到实现类）：在 jar 里放 `META-INF/services/com.damon.crypto.ServerAuth`，内容一行，就是实现类的全限定名：
+
+```
+com.damon.auth.FixedTokenAuth
+```
+
+**编译打包**：依赖只有 crypto-api.jar，按 Java 8 编译。用 IDEA 时照加密接口工程的做法 Build Artifacts 出 jar 即可；命令行：
+
+```
+javac -encoding UTF-8 -cp crypto-api.jar -d classes src/com/damon/auth/FixedTokenAuth.java
+jar cf fixed-token-auth.jar -C classes .
+```
+
+注意登记文件要一并进 jar（把 `META-INF/services/...` 放在 classes 目录下再打包，或事后用 `jar uf` 补入）。
+
+**部署与验证**：
+
+1. jar 放进 `config/plugins/`，重启网关；启动日志出现 `External auth plugin loaded successfully: [FIXEDTOKEN]` 即加载成功。
+2. 接口路由行 com_type 须为 HTTP/SERVER3，REV_END 填 `FIXEDTOKEN`（大小写不敏感）。
+3. 验证三发：不带 Authorization 头调 → 401 与示例里的缺头正文；带错 token 调 → 401 invalid token；带对 token 调 → 正常业务响应。拦截时网关日志有一条 `Rejected(401) by FIXEDTOKEN: {正文}`。
+
+**注意事项**：
+
+- check 每个请求都会同步调用，别在里面做慢查询或远程调用，会拖住接口线程池；要查库、查缓存的鉴权用过程方式。
+- 返回值就是给调用方看的响应正文，不要把堆栈、SQL 等内部细节写进去。
+- check 里能判的情况都用返回值表达；真抛了异常，网关一律按 401＋兜底正文拦截，不会放行。
+- 插件方式状态码固定 401；要按情况回不同状态码（如改 403、或 200＋业务码），用过程方式（OUT 第 3 参）。
+- 注册名与某个鉴权过程重名时，插件优先。
+- 插件只能直接用 JDK 与 crypto-api 的类；要用的第三方库须打进同一个 jar。
+- 改了插件 jar 必须重启网关才生效（启动时加载一次）。
+
+## 附录 A 通讯方式速查（22 种 COM_TYPE）
 
 | COM_TYPE | 用途一句话 |
 |---|---|
@@ -237,7 +381,7 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 | HTTP/CLIENT、HTTPS/CLIENT、HTTPS/CLIENT2 | 主动调 WMS/平台 HTTP 接口，轮询 feedback 取报文发送，参数形随 DVC_ST 变化；CLIENT2 自 V4.1.5 起支持异步并行发送（REV_BEGIN 填 2 开启） |
 | HTTP/GET | 名为 GET 的路径式接口通道（方法名 httpPost、实际拼路径发请求） |
 | HTTP/PUT | 文件/报文 PUT 上传类通道，URL 由 SEND 过程出参给全路径 |
-| HTTP/SERVER、HTTP/SERVER2 | 被动接口监听（SERVER2 为现行版：路由表＋过程直调，见 5.5） |
+| HTTP/SERVER、HTTP/SERVER2、HTTP/SERVER3 | 被动接口监听（SERVER2 为现行版：路由表＋过程直调，见 5.5；SERVER3 在其基础上加 REV_END 入站鉴权，V4.1.6 起，见第 11 节） |
 | SOAP/CLIENT | 老 WMS WebService（XML 直发） |
 | DB | 库内定时作业型（借 SEND_PROC＋SEND_TIME） |
 | DB/TWO | 双库搬运，方向由 DVC_ST 定，依赖 ds2 |

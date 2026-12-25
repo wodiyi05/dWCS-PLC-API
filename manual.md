@@ -142,6 +142,16 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 - 业务开关、阈值类参数统一进 `wcs_mem_config`，不要硬编码进过程默认值；改参数走改表＋按过程约定生效（多数过程每轮读表，个别需重启通道，以项目过程定版为准）。
 - 分拣项目先落 `wcs_pos_config` 基线（格口号、plc_to_pos、所属设备），再联调动态目的地。
 
+### 4.7 出站接口选型：对方是 GET 接口时用 HTTP/GET
+
+- 网关出站 HTTP 通道里，HTTP/CLIENT、HTTPS/CLIENT、HTTPS/CLIENT2 全部只发 POST，请求方法写死在通道类里，没有配置项可改。对方接口若是 GET（如极昼 queryPlan），用 POST 打过去对方恒回「请求方式异常」类错误（极昼为 code=999006020），换参数、换正文都没用，必须改用 HTTP/GET 通道。
+- HTTP/GET 配置要点：
+  - `DVC_IP` 只填基础地址，完整地址由通道按 DVC_IP＋"/"＋SEND 出参 url 拼成；接口路径与查询串写在 url 里（如 `queryPlan?equipmentCode=xxx`）。
+  - SEND/REV 过程恒 5 参数（uuid、url、send、code、msg），不看 DVC_ST。
+  - SEND 的 send 只放 header 块（名@@值; 形式）并以 ##### 结尾、其后不带正文，通道才整段解析 header；##### 后放了非空正文，header 会被整段忽略且日志无异常。
+  - REV 收到的响应是通道合成的 `httpCode=<状态码>;httpMsg=<文本>#####<正文>`，过程先按 ##### 剥前缀再解析正文；读不到响应时 REV 拿到空串，过程要能处理。
+  - `HEART_TIME` 是读超时（毫秒）；`SEND_TIME` 是轮询节拍，SEND 出空报文时不发请求，「开机刷新一次」这类业务触发靠过程内的开关门控实现。
+
 ## 5. 启动与验证
 
 ### 5.1 启动方式
@@ -210,6 +220,7 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 | 格口换算不对/为空 | wcs_pos_config 的 plc_to_pos 是否为空或与 PLC 实际上报口径不一致 |
 | 被动接口 404/路由不到 | 该行是否与同实例其它 SERVER2 行同组装配（共用端口、种子行取最大 dvc_id）；URL 路径与大小写 |
 | 同一报文日志出现两遍 | V4.1.1 之前的已知问题（HttpServer2 双写），升 V4.1.1 已修复；其它通道不应出现 |
+| 对方接口回「请求方式异常」（如极昼 999006020） | 多半是拿 POST 通道打了 GET 接口：核对接口文档的请求方法，GET 接口改用 HTTP/GET 通道（见 4.7） |
 | 程序重复启动/起不来 | 同目录已有实例在跑（agent.lock）；确认旧进程退出后再启 |
 | 通道在跑但业务不处理 | 先看 wcs_tools_feedback 是否积压、SEND_PROC 是否被启用、过程内业务开关（mem 配置）是否打开 |
 
@@ -379,7 +390,7 @@ jar cf fixed-token-auth.jar -C classes .
 | TCP/CLIENT | 主动连设备（PLC/扫码器），帧头帧尾分帧，最常用 |
 | TCP/SERVER | 网关做服务端等设备连入 |
 | HTTP/CLIENT、HTTPS/CLIENT、HTTPS/CLIENT2 | 主动调 WMS/平台 HTTP 接口，轮询 feedback 取报文发送，参数形随 DVC_ST 变化；CLIENT2 自 V4.1.5 起支持异步并行发送（REV_BEGIN 填 2 开启） |
-| HTTP/GET | 名为 GET 的路径式接口通道（方法名 httpPost、实际拼路径发请求） |
+| HTTP/GET | 主动调 GET 型接口：DVC_IP＋"/"＋url 拼地址、SEND/REV 恒 5 参数，用法见 4.7 |
 | HTTP/PUT | 文件/报文 PUT 上传类通道，URL 由 SEND 过程出参给全路径 |
 | HTTP/SERVER、HTTP/SERVER2、HTTP/SERVER3 | 被动接口监听（SERVER2 为现行版：路由表＋过程直调，见 5.5；SERVER3 在其基础上加 REV_END 入站鉴权，V4.1.6 起，见第 11 节） |
 | SOAP/CLIENT | 老 WMS WebService（XML 直发） |

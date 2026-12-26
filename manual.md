@@ -1,6 +1,6 @@
 # WCS 网关实施手册 V1
 
-> 适用程序：dWCS-PLC-API（WCS-WMS-INTERFACE 固定 Java 网关），现行版本 V4.1.5。
+> 适用程序：dWCS-PLC-API（WCS-WMS-INTERFACE 固定 Java 网关），现行版本 V4.1.7。
 > 本手册面向新项目实施与现场部署，内容依据网关源码与多项目（巴西/印尼 Shopee、TikTok 美国、智利 Chilexpress、桐庐海康）实施经验定版。
 > 原则：所有项目共用同一网关程序，差异只在数据库侧（通道配置＋存储过程）与 config 配置，程序本体不按项目改代码。
 > 使用方式：现场实施人员先按下面「快速开始」用默认配置在本地把程序跑起来，再按正文逐项落项目配置。
@@ -16,7 +16,7 @@
 3. 解压发布包，把整个 `dWCS-PLC-API` 文件夹放到无空格、无中文的路径。
 4. 改 `config/c3p0-config.xml` 里 default-config 的 jdbcUrl、user、password，指向第 2 步的测试库。其余连接参数不动。
 5. 改 `config/properties.properties`：`DVC_TP` 填库里已有的实例名（或留空、用改名后的 jar/exe 文件名当实例名）；其余键保持默认。
-6. **刷版本戳**：把该实例在 `wcs_dvc` 里 isOK=1 的行，`WCS_VERSION` 全部改成与程序相同的版本号（如 V4.1.5）。这一步漏了，程序能启动但一个通道都装不上（原理见 5.4）。
+6. **刷版本戳**：把该实例在 `wcs_dvc` 里 isOK=1 的行，`WCS_VERSION` 全部改成与程序相同的版本号（如 V4.1.7）。这一步漏了，程序能启动但一个通道都装不上（原理见 5.4）。
 7. 启动：Windows 双击 `dWCS-PLC-API.exe`；或命令行 `java -server -Xmx1000m -jar dWCS-PLC-API.jar`。
 8. 看 `log/` 当日日志：无连接异常、每个启用通道都有装配成功行、通道数与 wcs_dvc 启用行数一致，即跑通。
 9. 本地联调：用包外配套的 PlcSimulator 在本机模拟 PLC（默认监听 2001），发一帧地址请求，验证网关能回目的地回复（流程见第 10 章）。
@@ -125,7 +125,7 @@ Kingbase 变体：包内有 `c3p0-config - kingbase.xml` 示例（Kingbase8 驱�
 |---|---|
 | `dvc_no` | 通道名（如 plc1、hc46），跨通道总线点名、日志标识都用它，项目内唯一 |
 | `DVC_TP` | 所属实例名，与 properties 的 DVC_TP 对应 |
-| `COM_TYPE` | 通讯方式（共 22 种，见附录 A），决定装配哪个通道类 |
+| `COM_TYPE` | 通讯方式（共 23 种，见附录 A），决定装配哪个通道类 |
 | `DVC_IP` / `PORT` | 对端地址。注意此列多义：TCP 类是裸 IP（与 PORT 合成地址）；HTTP 类是完整 URL（与 PORT 无关）；入站类只是日志串。按类型填，别套用 |
 | `REV_PROC` / `SEND_PROC` | 绑定的接收/发送存储过程名，必须是库里已存在的过程 |
 | `REV_BEGIN` / `REV_END` | 多义列：TCP 类是帧头/帧尾；HTTP 类是解密钩子/预处理标记；AMQ 类借存队列名；**HTTPS/CLIENT2 借 REV_BEGIN 作发送模式开关：填 2＝异步并行发送（V4.1.5 起），填 1、空或任意其他值＝同步发送（默认）**；**HTTP/SERVER3 借 REV_END 作鉴权配置：空＝不鉴权、填存储过程名＝过程鉴权、填插件注册名＝插件鉴权（V4.1.6 起，见第 11 节）**。按类型填 |
@@ -383,7 +383,7 @@ jar cf fixed-token-auth.jar -C classes .
 - 插件只能直接用 JDK 与 crypto-api 的类；要用的第三方库须打进同一个 jar。
 - 改了插件 jar 必须重启网关才生效（启动时加载一次）。
 
-## 附录 A 通讯方式详解（22 种 COM_TYPE）
+## 附录 A 通讯方式详解（23 种 COM_TYPE）
 
 每种通讯方式（COM_TYPE）就是一行通道配置，但同名字段在不同类型下含义完全不同：同一个 HEART_TIME，在 TCP/CLIENT 是秒、在 HTTP 家族是毫秒；同一个 DVC_IP，在 TCP 是设备地址、在 LABEL/BT 是模板文件路径、在 SCRIPT/CLEAN 是执行时刻。**看任何一行配置，先看它的 COM_TYPE，再对照本附录该类型的字段表。**
 
@@ -393,6 +393,7 @@ jar cf fixed-token-auth.jar -C classes .
 |---|---|
 | TCP/CLIENT | 网关主动连设备（PLC/扫码器），帧头帧尾分帧，最常用 |
 | TCP/SERVER | 网关开端口等设备连入，只适合单连接 |
+| TCP/SERVER2 | 网关开端口等设备连入，同一端口可多连接（V4.1.7 起，见 A.23） |
 | WEBSOCKET/CLIENT | WebSocket 长连接，文本消息直达过程 |
 | HTTP/CLIENT | 主动调 HTTP 接口（POST，明文），老代 |
 | HTTPS/CLIENT | 主动调 HTTPS 接口（POST），老代 |
@@ -428,7 +429,7 @@ jar cf fixed-token-auth.jar -C classes .
 
 ### 选型指引
 
-- 连设备（PLC、扫码器、相机控制器）：网关主动连 → **TCP/CLIENT**（默认选它）；对方只能连入且永远只有一个连接 → TCP/SERVER；对方是 WebSocket 服务 → WEBSOCKET/CLIENT。
+- 连设备（PLC、扫码器、相机控制器）：网关主动连 → **TCP/CLIENT**（默认选它）；对方只能连入且永远只有一个连接 → TCP/SERVER；对方连入且同一端口会有多个连接 → TCP/SERVER2（见 A.23）；对方是 WebSocket 服务 → WEBSOCKET/CLIENT。
 - 调外部系统的 HTTP 接口：对方收 POST → **HTTPS/CLIENT2**（现行默认，明文用 HTTP/CLIENT）；对方只收 GET → HTTP/GET；把文件 PUT 到对方给的地址 → HTTP/PUT；对方是老 WebService → WSSOPA/CLIENT。
 - 被外部系统调用（入站）：一般入站 → **HTTP/SERVER2**；入站要验 token → HTTP/SERVER3；HTTP/SERVER 是老代，新项目不用。
 - 不连外部系统：库里定时干活 → DB；两个库之间搬数据 → DB/TWO；每天定点跑脚本 → SCRIPT/CLEAN。
@@ -985,6 +986,36 @@ SEND 固定 4 个：
 - 脚本往标准错误输出大量内容有互堵卡死的风险（程序先读完标准输出才读标准错误），脚本里把输出收敛好、别刷屏；一次卡死会把之后每天的执行都堵住。
 - 脚本成败程序不做任何后续动作，跑没跑、跑对没对要靠脚本自己的日志或事后核对确认。
 - 本类型不查程序到期标志，到期后照常每天执行，清数类脚本在停用实例上要记得连行一起禁用（ISOK 改 0 并重启）。
+
+### A.23 TCP/SERVER2（网关开端口等设备连入，多连接，V4.1.7 起）
+
+**干什么**：与 TCP/SERVER 同样是网关开端口等客户端连入，区别是同一个端口可以同时连多个客户端：每条连接有自己独立的接收缓冲（不串帧），回复只回发问的那条连接。老 TCP/SERVER 行为不变、存量通道不用动；要多连接就新开一行用本类型，或把原行的 COM_TYPE 改过来（端口、过程都不用动，改回 TCP/SERVER 即回退）。
+
+**字段配置**：与 A.2 基本相同，差别只有两处：
+
+| 字段 | 填什么 / 取值含义 | 备注 |
+|---|---|---|
+| PORT | 监听端口 | 一个通道行开一个端口，多客户端共用这一个端口 |
+| SEND_TIME | 发送轮询间隔，**毫秒** | 整个通道只有一条轮询（不像老 SERVER 每个连接各起一条）；无客户端在线时不调用 SEND_PROC |
+| 其余字段 | 同 A.2（REV_BEGIN / REV_END 帧头尾、DVC_ST、THREAD_NUM、HEART_TIME 不读等） | 照 A.2 填 |
+
+**过程参数**：REV 6 个、SEND 4 个，序号与含义同 A.1；A.2 的两处不同（REV 第 3 参是短字符串、长应答可能被截断；第 4 参纯占位）与「没有 register_online / register_offline」在本类型同样成立。REV 第 3 参必须保证非空（空串可以），回 NULL 应答丢失，同 A.2。
+
+**输出寻址（本类型的新语法）**：REV 的应答正文与 SEND 的发送正文可以带目标前缀，多段之间用 `~~` 分隔、可混写：
+
+| 写法 | 含义 |
+|---|---|
+| 只写正文 | REV 侧＝回发问的来源连接；SEND 侧＝广播给本通道全部在线连接 |
+| `@&=正文` | 广播给本通道全部在线连接 |
+| `@IP&=正文` | 只发给本通道里该 IP 的连接；该 IP 不在线时记一条日志（`target not online: <IP>, msg dropped: <正文>`）并丢弃，绝不转投给其他连接 |
+| `其他通道&=正文` | 跨通道发送，原有语法不变 |
+| `其他通道@IP&=正文` | 跨通道且收窄到该通道的该 IP 连接 |
+
+**常见坑**：
+
+- 寻址只到 IP、不到端口：同一个 IP 开多条连接连同一通道时，点名发送与对该 IP 的回复会发给它名下的全部连接。客户端 IP 经过 NAT 时，网关看到的是转换后的 IP，`@IP` 要按网关日志里 REV 行显示的来源 IP 填。
+- IP 填错就是发送失败：不在线只记日志丢弃，过程侧拿不到失败回执；点名发送没到，先查日志里有没有 `target not online`。
+- 分帧、帧头对不上直接丢弃且不记日志、连接没有读超时等行为与 A.2 一致，别按界面连接数判设备数。
 
 ## 附录 B 上线前检查清单
 
